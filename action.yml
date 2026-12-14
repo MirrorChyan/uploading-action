@@ -203,20 +203,40 @@ runs:
 
         python mirrorchyan_uploading.py '${{ inputs.mirrorchyan_rid }}' '${{ steps.information.outputs.version_name }}' '${{ inputs.os }}' '${{ inputs.arch }}' '${{ steps.information.outputs.channel }}' '${{ inputs.upload_token }}' '${{ steps.information.outputs.filename }}'
 
-    - name: Create issue if failed
+    - name: Prepare failure issue
+      id: prepare-issue
       if: failure() && steps.check-token.outcome == 'success'
       shell: bash
       env:
-        GH_TOKEN: ${{ github.token }}
         ISSUE_BODY: |
           ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
           @MirrorChyanDesu @MistEO @Aliothmoon
+      run: printf '%s' "$ISSUE_BODY" > "$RUNNER_TEMP/mirrorchyan-failure.txt"
+
+    # Only one failed job can create this artifact per workflow attempt.
+    # A name conflict is expected for the other failed jobs.
+    - name: Claim failure issue
+      id: claim-issue
+      if: failure() && steps.prepare-issue.outcome == 'success'
+      uses: actions/upload-artifact@v7
+      continue-on-error: true
+      with:
+        name: mirrorchyan-failure-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/mirrorchyan-failure.txt
+        retention-days: 1
+        if-no-files-found: error
+
+    - name: Create issue if failed
+      if: failure() && steps.claim-issue.outputs.artifact-id != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
         gh issue create \
           --repo "${{ github.repository }}" \
           --title "Failed to upload to MirrorChyan for ${{ github.repository }}" \
-          --body "$ISSUE_BODY"
+          --body-file "$RUNNER_TEMP/mirrorchyan-failure.txt"
 
     - name: Organize artifact
       if: always()
