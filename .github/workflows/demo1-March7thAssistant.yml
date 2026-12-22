@@ -16,7 +16,7 @@ jobs:
         uses: MirrorChyan/uploading-action@v1
         with:
           filetype: latest-release
-          fileName: "March7thAssistant_*_full.zip"
+          fileName: "March7thAssistant*_full.zip"
           mirrorchyan_rid: demo1
 
           github_token: ${{ secrets.GITHUB_TOKEN }}
