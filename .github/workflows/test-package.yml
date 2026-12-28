@@ -41,6 +41,10 @@ jobs:
           with zipfile.ZipFile("fixture.zip", "w") as zf:
               for path in base.rglob("*"):
                   zf.write(path, path.relative_to(base))
+          outside = Path("../outside")
+          outside.mkdir(exist_ok=True)
+          (outside / "run.sh").write_text("run.sh")
+          (outside / "run.sh").chmod(0o755)
 
       - name: local, pick files
         uses: ./
@@ -77,6 +81,18 @@ jobs:
           filename: other.txt
           extra_zip: true
           mirrorchyan_rid: test-local-extra-zip
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: local, pick files outside the workspace
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1
+          working-directory: ../outside/
+          pick_files: '["run.sh"]'
+          mirrorchyan_rid: test-local-outside
           upload_token: test-only
           fake_upload: 'true'
           os: ${{ runner.os }}
@@ -127,9 +143,31 @@ jobs:
           fake_upload: 'true'
           os: ${{ runner.os }}
 
+      # Runs the real upload step without contacting the server
+      - name: Create a custom uploader
+        shell: python
+        run: |
+          from pathlib import Path
+
+          Path("mirrorchyan_uploading.py").write_text(
+              "import json, sys\n"
+              "json.dump(sys.argv[1:], open('uploader_args.json', 'w'))\n"
+          )
+
+      - name: local, custom uploader
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1-beta.1
+          filename: fixture.zip
+          mirrorchyan_rid: test-custom-uploader
+          upload_token: test-only
+          os: ${{ runner.os }}
+
       - name: Verify packages
         shell: python
         run: |
+          import json
           import os
           import zipfile
 
@@ -145,10 +183,15 @@ jobs:
                   if os.name != "nt" and "run.sh" in names:
                       assert zf.getinfo("run.sh").external_attr >> 16 & 0o111, "lost exec bit"
 
-          picked = {"resource/", "resource/model/", "resource/model/b.txt", "run.sh"}
+          picked = {"resource/", "resource/model/", "resource/model/ocr/", "resource/model/b.txt", "run.sh"}
           check("fixture/mirrorchyan.zip", picked)
           check("MirrorChyanUnzip/mirrorchyan.zip", picked)
           check("fixture/other.txt.zip", {"other.txt"})
+          check("../outside/mirrorchyan.zip", {"run.sh"})
           check("downloads/mirrorchyan.zip", {"ninja.exe"})
           check("downloads/ninja-win.zip.zip", {"ninja-win.zip"})
           check("downloads/un7z/mirrorchyan.zip", contains=["7za.exe", "x64/7za.exe"], excludes=["arm64/"])
+
+          args = json.load(open("uploader_args.json"))
+          assert args[:6] == ["test-custom-uploader", "v0.0.1-beta.1", "${{ runner.os }}", "", "beta", "test-only"], args
+          assert os.path.isabs(args[6]) and os.path.samefile(args[6], "fixture.zip"), args

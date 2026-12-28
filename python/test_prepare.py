@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).with_name("prepare.py")
 PICKS = '["resource", "interface.json", "run.sh"]'
 EXCLUDES = '["*model/ocr/**"]'
 PICKED = {
-    "resource/", "resource/model/", "resource/中文/", "resource/中文/b.txt",
+    "resource/", "resource/model/", "resource/model/ocr/", "resource/中文/", "resource/中文/b.txt",
     "interface.json", "run.sh",
 }
 
@@ -32,7 +32,7 @@ class PrepareTest(unittest.TestCase):
         (base / "run.sh").chmod(0o755)
         return base
 
-    def run_prepare(self, ok=True, **inputs):
+    def run_prepare(self, ok=True, cwd=".", **inputs):
         output = self.root / "github_output"
         output.unlink(missing_ok=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("INPUT_")}
@@ -40,7 +40,7 @@ class PrepareTest(unittest.TestCase):
         env.update(INPUT_RID="demo", INPUT_OS="win", INPUT_ARCH="x64")
         env.update({f"INPUT_{k}": v for k, v in inputs.items()})
         result = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT)], cwd=self.root, env=env,
+            [sys.executable, "-B", str(SCRIPT)], cwd=self.root / cwd, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             encoding="utf-8", errors="replace",
         )
@@ -49,6 +49,11 @@ class PrepareTest(unittest.TestCase):
             return result.stdout
         lines = output.read_text(encoding="utf-8").splitlines()
         return dict(line.split("=", 1) for line in lines)
+
+    def assert_package(self, outputs, expected):
+        self.assertTrue(Path(outputs["filename"]).is_absolute(), outputs)
+        self.assertNotIn("..", Path(outputs["filename"]).parts)
+        self.assertEqual(Path(outputs["filename"]).resolve(), (self.root / expected).resolve())
 
     def names(self, outputs):
         with zipfile.ZipFile(self.root / outputs["filename"]) as zf:
@@ -64,8 +69,35 @@ class PrepareTest(unittest.TestCase):
                       PICK_FILES=PICKS, EXCLUDE_FILES=EXCLUDES)
         for _ in range(2):  # a rerun must not pick up the previous package
             out = self.run_prepare(**inputs)
-            self.assertEqual(out["filename"], "src/mirrorchyan.zip")
+            self.assert_package(out, "src/mirrorchyan.zip")
             self.assertEqual(self.names(out), PICKED)
+
+    def test_local_parent_directory(self):
+        self.fixture("src")
+        (self.root / "work").mkdir()
+        out = self.run_prepare(cwd="work", FILETYPE="local", VERSION_NAME="v1",
+                               WORKING_DIRECTORY="../", PICK_FILES='["src"]')
+        self.assert_package(out, "mirrorchyan.zip")
+        self.assertIn("src/interface.json", self.names(out))
+
+    def test_exclude_patterns(self):
+        self.fixture("src")
+        ocr = {"resource/model/ocr/", "resource/model/ocr/a.onnx"}
+        for pattern, kept in (
+            ("*model/ocr/**", {"resource/model/ocr/"}),
+            ("resource/model/ocr/**", {"resource/model/ocr/"}),
+            ("resource/model/ocr/*", set()),
+            ("./resource/model/ocr/*", set()),
+            ("/resource/model/ocr/*", set()),
+            ("resource/model/ocr", ocr),
+            ("**/a.onnx", {"resource/model/ocr/"}),
+            (r"resource/model/ocr/\**", ocr),
+        ):
+            with self.subTest(pattern=pattern):
+                out = self.run_prepare(
+                    FILETYPE="local", VERSION_NAME="v1", WORKING_DIRECTORY="src/",
+                    PICK_FILES=PICKS, EXCLUDE_FILES=json.dumps([pattern]))
+                self.assertEqual(self.names(out), PICKED - ocr | kept)
 
     @unittest.skipUnless(os.name == "nt" or shutil.which("unzip"), "unzip not installed")
     def test_local_unzip_and_pick(self):
@@ -75,14 +107,14 @@ class PrepareTest(unittest.TestCase):
                 zf.write(path, path.relative_to(base))
         out = self.run_prepare(FILETYPE="local", VERSION_NAME="v1", FILENAME="pkg-*.zip",
                                PICK_FILES=PICKS, EXCLUDE_FILES=EXCLUDES)
-        self.assertEqual(out["filename"], "MirrorChyanUnzip/mirrorchyan.zip")
+        self.assert_package(out, "MirrorChyanUnzip/mirrorchyan.zip")
         self.assertEqual(self.names(out), PICKED)
 
     def test_local_extra_zip(self):
         self.fixture("src")
         out = self.run_prepare(FILETYPE="local", VERSION_NAME="v1", EXTRA_ZIP="true",
                                WORKING_DIRECTORY="src", FILENAME="run.*")
-        self.assertEqual(out["filename"], "src/run.sh.zip")
+        self.assert_package(out, "src/run.sh.zip")
         self.assertEqual(self.names(out), {"run.sh"})
 
     def test_release_pick_files(self):
@@ -90,7 +122,7 @@ class PrepareTest(unittest.TestCase):
         out = self.run_prepare(FILETYPE="latest-release", RELEASE_TAG="v1",
                                DOWNLOADED_FILES=json.dumps([str(base / "x.zip")]),
                                PICK_FILES=PICKS, EXCLUDE_FILES=EXCLUDES)
-        self.assertEqual(out["filename"], "downloads/mirrorchyan.zip")
+        self.assert_package(out, "downloads/mirrorchyan.zip")
         self.assertEqual(self.names(out), PICKED)
 
     def test_release_extra_zip(self):
@@ -109,7 +141,7 @@ class PrepareTest(unittest.TestCase):
         out = self.run_prepare(FILETYPE="latest-release", RELEASE_TAG="v1", P7ZIP="true",
                                DOWNLOADED_FILES=json.dumps([str(archive)]),
                                EXCLUDE_FILES=EXCLUDES)
-        self.assertEqual(out["filename"], "downloads/un7z/mirrorchyan.zip")
+        self.assert_package(out, "downloads/un7z/mirrorchyan.zip")
         self.assertEqual(self.names(out), PICKED)
 
     def test_outputs(self):
@@ -119,7 +151,7 @@ class PrepareTest(unittest.TestCase):
                 out = self.run_prepare(FILETYPE="local", VERSION_NAME=version,
                                        FILENAME="dist/a.zip")
                 self.assertEqual(out["channel"], channel)
-                self.assertEqual(out["filename"], "dist/a.zip")
+                self.assert_package(out, "dist/a.zip")
         out = self.run_prepare(FILETYPE="local", VERSION_NAME="2026-01-01 10:00 杂鱼",
                                FILENAME="a.zip", CHANNEL="beta")
         self.assertEqual(out["artifact_name"],

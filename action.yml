@@ -143,8 +143,14 @@ runs:
         UPLOAD_TOKEN: ${{ inputs.upload_token }}
         PACKAGE: ${{ steps.information.outputs.filename }}
       run: |
-        python -m pip install -r "$GITHUB_ACTION_PATH/python/requirements.txt"
-        python "$GITHUB_ACTION_PATH/python/upload.py" "$RID" "$VERSION_NAME" "$TARGET_OS" "$TARGET_ARCH" "$CHANNEL" "$UPLOAD_TOKEN" "$PACKAGE"
+        # Workflows may provide their own uploader under this name
+        script=mirrorchyan_uploading.py
+        if [ ! -f "$script" ]; then
+          script="$GITHUB_ACTION_PATH/python/upload.py"
+          python -m pip install -r "$GITHUB_ACTION_PATH/python/requirements.txt"
+        fi
+
+        python "$script" "$RID" "$VERSION_NAME" "$TARGET_OS" "$TARGET_ARCH" "$CHANNEL" "$UPLOAD_TOKEN" "$PACKAGE"
 
     - name: Prepare failure issue
       id: prepare-issue

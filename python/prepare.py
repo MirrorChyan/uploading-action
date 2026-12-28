@@ -46,7 +46,13 @@ def json_list(name: str) -> list:
 
 
 def to_fnmatch(pattern: str) -> str:
-    """Info-ZIP patterns also allow [^...] and backslash escapes."""
+    """Translate an Info-ZIP pattern, keeping the semantics of `zip -x`.
+
+    A leading `/` or `./` is ignored, [^...] and backslash escapes are allowed,
+    and a trailing `**` needs at least one character, so `dir/**` keeps `dir/`.
+    """
+    pattern = re.sub(r"^(/|\./)+", "", pattern)
+    pattern = re.sub(r"(?<!\\)\*{2,}$", "?*", pattern)
     return re.sub(r"\\(.)", r"[\1]", pattern).replace("[^", "[!")
 
 
@@ -223,7 +229,8 @@ def main() -> None:
     )
     outputs = {
         "version_name": version,
-        "filename": package.as_posix(),
+        # upload-artifact rejects paths containing `..`
+        "filename": Path(os.path.abspath(package)).as_posix(),
         "channel": channel,
         "artifact_name": artifact_name.replace(":", "_").replace(" ", "+"),
     }
