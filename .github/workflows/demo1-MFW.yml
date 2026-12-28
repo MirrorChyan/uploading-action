@@ -20,7 +20,7 @@ jobs:
         uses: MirrorChyan/uploading-action@v1
         with:
           filetype: latest-release
-          fileName: "MFW*-${{ matrix.os }}-${{ matrix.arch }}-*.zip"
+          fileName: "MFW*-${{ matrix.os }}-${{ matrix.arch }}-*.${{ matrix.os == 'win' && 'zip' || 'tar.gz' }}"
           mirrorchyan_rid: demo1
 
           github_token: ${{ secrets.GITHUB_TOKEN }}

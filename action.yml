@@ -106,102 +106,51 @@ runs:
     - name: Organize information
       id: information
       shell: bash
-      run: |
-        if [[ "${{ inputs.pick_files }}" != "" ]]; then
-            pick_files=()
-            while IFS= read -r line; do
-                pick_files+=("$line")
-            done < <(jq -r '.[]' <<< '${{ inputs.pick_files }}')
-            echo "${pick_files[@]}"
-        fi
-        if [[ "${{ inputs.exclude_files }}" != "" ]]; then
-            exclude_files=()
-            while IFS= read -r line; do
-                exclude_files+=("$line")
-            done < <(jq -r '.[]' <<< '${{ inputs.exclude_files }}')
-            echo "${exclude_files[@]}"
-        fi
-
-        if [[ "${{ inputs.filetype }}" == "latest-release" ]]; then
-          version_name='${{ inputs.tag || steps.latest-release.outputs.release }}'
-          downloaded_files='${{ steps.download-release.outputs.downloaded_files }}'
-          filename=$(echo $downloaded_files | jq -r '.[0]')
-          if [[ "${{ inputs.pick_files }}" != "" ]]; then
-            cd downloads/${{ inputs.working-directory }}
-            zip -r mirrorchyan.zip "${pick_files[@]}" -x "${exclude_files[@]}" .__Non-existent-placeholder__
-            filename="downloads/${{ inputs.working-directory }}mirrorchyan.zip"
-          elif [[ "${{ inputs.p7zip }}" == true ]]; then
-            cd downloads/${{ inputs.working-directory }}
-            7z x ${filename} -oun7z
-            cd un7z
-            zip -r mirrorchyan.zip `ls` -x "${exclude_files[@]}" .__Non-existent-placeholder__
-            filename="downloads/${{ inputs.working-directory }}un7z/mirrorchyan.zip"
-          else
-            if [[ "${{ inputs.extra_zip }}" == true ]]; then
-              cd downloads/
-              basename=$(basename ${filename})
-              zip -r "$basename".zip "$basename"
-              filename="downloads/$basename.zip"
-            fi
-          fi
-        elif [[ "${{ inputs.filetype }}" == "local" ]]; then
-          version_name="${{ inputs.version_name }}"
-          if [[ "${{ inputs.pick_files }}" != "" ]]; then
-            if [[ "${{ inputs.filename }}" != "" ]]; then
-              unzip_dir="MirrorChyanUnzip/"
-              unzip -d $unzip_dir "${{ inputs.filename }}"
-              cd $unzip_dir
-            fi
-            if [[ "${{ inputs.working-directory }}" != "" ]]; then
-              cd ${{ inputs.working-directory }}
-            fi
-            zip -r mirrorchyan.zip "${pick_files[@]}" -x "${exclude_files[@]}" .__Non-existent-placeholder__
-            filename=$unzip_dir"${{ inputs.working-directory }}mirrorchyan.zip"
-          else
-            filename="${{ inputs.filename }}"
-            if [[ "${{ inputs.extra_zip }}" == true ]]; then
-              if [[ "${{ inputs.working-directory }}" != "" ]]; then
-                cd ${{ inputs.working-directory }}
-              fi
-              basename=$(basename ${filename})
-              zip -r "$basename".zip "$basename"
-              filename="${{ inputs.working-directory }}$basename.zip"
-            fi
-          fi
-        else
-          echo "Unknown filetype: ""${{ inputs.filetype }}"
-          exit 1
-        fi
-
-        if [[ "${{ inputs.channel }}" == "" ]]; then
-          if [[ "$version_name" == *"alpha"* ]]; then
-            channel="alpha"
-          elif [[ "$version_name" == *"beta"* ]]; then
-            channel="beta"
-          elif [[ "$version_name" == *"rc"* ]]; then
-            channel="beta"
-          else
-            channel="stable"
-          fi
-        else
-          channel="${{ inputs.channel }}"
-        fi
-
-        echo "version_name=$version_name" | tee -a "$GITHUB_OUTPUT"
-        echo "filename=$filename" | tee -a "$GITHUB_OUTPUT"
-        echo "channel=$channel" | tee -a "$GITHUB_OUTPUT"
+      env:
+        PYTHONUTF8: "1"
+        PYTHONUNBUFFERED: "1"
+        MSYS_NO_PATHCONV: "1"
+        INPUT_FILETYPE: ${{ inputs.filetype }}
+        INPUT_FILENAME: ${{ inputs.filename }}
+        INPUT_PICK_FILES: ${{ inputs.pick_files }}
+        INPUT_EXCLUDE_FILES: ${{ inputs.exclude_files }}
+        INPUT_P7ZIP: ${{ inputs.p7zip }}
+        INPUT_EXTRA_ZIP: ${{ inputs.extra_zip }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        INPUT_RELEASE_TAG: ${{ inputs.tag || steps.latest-release.outputs.release }}
+        INPUT_DOWNLOADED_FILES: ${{ steps.download-release.outputs.downloaded_files }}
+        INPUT_CHANNEL: ${{ inputs.channel }}
+        INPUT_RID: ${{ inputs.mirrorchyan_rid }}
+        INPUT_OS: ${{ inputs.os }}
+        INPUT_ARCH: ${{ inputs.arch }}
+      run: python "$GITHUB_ACTION_PATH/python/prepare.py"
 
     - name: Upload to MirrorChyan
       id: upload
       if: ${{ inputs.fake_upload != 'true' }}
       shell: bash
+      env:
+        PYTHONUTF8: "1"
+        PYTHONUNBUFFERED: "1"
+        # Keep Git Bash from rewriting arguments that start with a slash
+        MSYS_NO_PATHCONV: "1"
+        RID: ${{ inputs.mirrorchyan_rid }}
+        VERSION_NAME: ${{ steps.information.outputs.version_name }}
+        TARGET_OS: ${{ inputs.os }}
+        TARGET_ARCH: ${{ inputs.arch }}
+        CHANNEL: ${{ steps.information.outputs.channel }}
+        UPLOAD_TOKEN: ${{ inputs.upload_token }}
+        PACKAGE: ${{ steps.information.outputs.filename }}
       run: |
-        if [ ! -f "mirrorchyan_uploading.py" ];then
-          wget -O mirrorchyan_uploading.py https://raw.githubusercontent.com/MirrorChyan/uploading-action/refs/heads/v1/python/upload.py
-          python -m pip install requests requests-toolbelt
+        # Workflows may provide their own uploader under this name
+        script=mirrorchyan_uploading.py
+        if [ ! -f "$script" ]; then
+          script="$GITHUB_ACTION_PATH/python/upload.py"
+          python -m pip install -r "$GITHUB_ACTION_PATH/python/requirements.txt"
         fi
 
-        python mirrorchyan_uploading.py '${{ inputs.mirrorchyan_rid }}' '${{ steps.information.outputs.version_name }}' '${{ inputs.os }}' '${{ inputs.arch }}' '${{ steps.information.outputs.channel }}' '${{ inputs.upload_token }}' '${{ steps.information.outputs.filename }}'
+        python "$script" "$RID" "$VERSION_NAME" "$TARGET_OS" "$TARGET_ARCH" "$CHANNEL" "$UPLOAD_TOKEN" "$PACKAGE"
 
     - name: Prepare failure issue
       id: prepare-issue
@@ -238,22 +187,6 @@ runs:
           --title "Failed to upload to MirrorChyan for ${{ github.repository }}" \
           --body-file "$RUNNER_TEMP/mirrorchyan-failure.txt"
 
-    - name: Organize artifact
-      if: always()
-      id: artifact
-      shell: bash
-      run: |
-        name="MirrorChyan-${{ inputs.mirrorchyan_rid }}-${{ steps.information.outputs.version_name }}-${{ inputs.os }}-${{ inputs.arch }}-${{ steps.information.outputs.channel }}"
-        name="${name//:/_}"
-        name="${name// /+}"
-
-        mkdir -p mirrorchyan_artifact
-        path=mirrorchyan_artifact/$(basename ${{ steps.information.outputs.filename }})
-        cp ${{ steps.information.outputs.filename }} $path
-
-        echo "name=$name" | tee -a "$GITHUB_OUTPUT"
-        echo "path=$path" | tee -a "$GITHUB_OUTPUT"
-
     - name: Notify admin if failed
       if: failure() && steps.check-token.outcome == 'success'
       shell: bash
@@ -264,7 +197,7 @@ runs:
             --data '{"rid":"${{ inputs.mirrorchyan_rid }}", "url":"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"}' 
 
     - uses: actions/upload-artifact@v7
-      if: always()
+      if: always() && steps.information.outcome == 'success'
       with:
-        name: ${{ steps.artifact.outputs.name }}
-        path: ${{ steps.artifact.outputs.path }}
+        name: ${{ steps.information.outputs.artifact_name }}
+        path: ${{ steps.information.outputs.filename }}

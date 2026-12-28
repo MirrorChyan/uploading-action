@@ -1,0 +1,197 @@
+name: Test packaging
+
+on:
+  push:
+    paths:
+      - python/**
+      - action.yml
+      - .github/workflows/test-package.yml
+  pull_request:
+    paths:
+      - python/**
+      - action.yml
+      - .github/workflows/test-package.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create fixtures
+        shell: python
+        run: |
+          import zipfile
+          from pathlib import Path
+
+          base = Path("fixture")
+          for name in ("resource/model/ocr/a.onnx", "resource/model/b.txt", "run.sh", "other.txt"):
+              path = base / name
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(name)
+          (base / "run.sh").chmod(0o755)
+          with zipfile.ZipFile("fixture.zip", "w") as zf:
+              for path in base.rglob("*"):
+                  zf.write(path, path.relative_to(base))
+          outside = Path("../outside")
+          outside.mkdir(exist_ok=True)
+          (outside / "run.sh").write_text("run.sh")
+          (outside / "run.sh").chmod(0o755)
+
+      - name: local, pick files
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1
+          working-directory: fixture/
+          pick_files: '["resource", "run.sh"]'
+          exclude_files: '["*model/ocr/**"]'
+          mirrorchyan_rid: test-local-pick
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: local, unzip and pick files
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1
+          filename: fixture.zip
+          pick_files: '["resource", "run.sh"]'
+          exclude_files: '["*model/ocr/**"]'
+          mirrorchyan_rid: test-local-unzip
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: local, extra zip
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1
+          working-directory: fixture/
+          filename: other.txt
+          extra_zip: true
+          mirrorchyan_rid: test-local-extra-zip
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: local, pick files outside the workspace
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1
+          working-directory: ../outside/
+          pick_files: '["run.sh"]'
+          mirrorchyan_rid: test-local-outside
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: release, pick files
+        uses: ./
+        with:
+          filetype: latest-release
+          owner: ninja-build
+          repo: ninja
+          tag: v1.12.1
+          filename: ninja-win.zip
+          pick_files: '["ninja.exe"]'
+          mirrorchyan_rid: test-release-pick
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: release, extra zip
+        uses: ./
+        with:
+          filetype: latest-release
+          owner: ninja-build
+          repo: ninja
+          tag: v1.12.1
+          filename: ninja-win.zip
+          extra_zip: true
+          mirrorchyan_rid: test-release-extra-zip
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      - name: release, 7z to zip
+        uses: ./
+        with:
+          filetype: latest-release
+          owner: ip7z
+          repo: 7zip
+          tag: '24.09'
+          filename: 7z2409-extra.7z
+          p7zip: true
+          exclude_files: '["arm64/*"]'
+          mirrorchyan_rid: test-release-7z
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: test-only
+          fake_upload: 'true'
+          os: ${{ runner.os }}
+
+      # Runs the real upload step without contacting the server
+      - name: Create a custom uploader
+        shell: python
+        run: |
+          from pathlib import Path
+
+          Path("mirrorchyan_uploading.py").write_text(
+              "import json, sys\n"
+              "json.dump(sys.argv[1:], open('uploader_args.json', 'w'))\n"
+          )
+
+      - name: local, custom uploader
+        uses: ./
+        with:
+          filetype: local
+          version_name: v0.0.1-beta.1
+          filename: fixture.zip
+          mirrorchyan_rid: test-custom-uploader
+          upload_token: test-only
+          os: ${{ runner.os }}
+
+      - name: Verify packages
+        shell: python
+        run: |
+          import json
+          import os
+          import zipfile
+
+          def check(path, expected=None, contains=(), excludes=()):
+              with zipfile.ZipFile(path) as zf:
+                  assert zf.testzip() is None, path
+                  names = set(zf.namelist())
+                  print(path, sorted(names))
+                  if expected is not None:
+                      assert names == expected, (path, names)
+                  assert set(contains) <= names, (path, names)
+                  assert not [n for n in names if n.startswith(tuple(excludes))], (path, names)
+                  if os.name != "nt" and "run.sh" in names:
+                      assert zf.getinfo("run.sh").external_attr >> 16 & 0o111, "lost exec bit"
+
+          picked = {"resource/", "resource/model/", "resource/model/ocr/", "resource/model/b.txt", "run.sh"}
+          check("fixture/mirrorchyan.zip", picked)
+          check("MirrorChyanUnzip/mirrorchyan.zip", picked)
+          check("fixture/other.txt.zip", {"other.txt"})
+          check("../outside/mirrorchyan.zip", {"run.sh"})
+          check("downloads/mirrorchyan.zip", {"ninja.exe"})
+          check("downloads/ninja-win.zip.zip", {"ninja-win.zip"})
+          check("downloads/un7z/mirrorchyan.zip", contains=["7za.exe", "x64/7za.exe"], excludes=["arm64/"])
+
+          args = json.load(open("uploader_args.json"))
+          assert args[:6] == ["test-custom-uploader", "v0.0.1-beta.1", "${{ runner.os }}", "", "beta", "test-only"], args
+          assert os.path.isabs(args[6]) and os.path.samefile(args[6], "fixture.zip"), args
